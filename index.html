@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agency Safe — POC</title>
+<style>
+  :root {
+    --bg: #101418; --panel: #1a2027; --ink: #e8edf2; --dim: #8a97a5;
+    --accent: #4fa3ff; --ok: #43d17a; --warn: #ffb347; --mono: "Departure Mono", ui-monospace, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "Inter Tight", system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--dim); margin: 0 0 28px; }
+  section { background: var(--panel); border: 1px solid #263039; padding: 18px; margin-bottom: 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 12px; }
+  button { background: var(--accent); color: #06121f; border: 0; padding: 10px 16px; font: 600 14px "Inter Tight", sans-serif; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  input { background: #0d1116; border: 1px solid #263039; color: var(--ink); padding: 9px 10px; font-family: var(--mono); font-size: 13px; width: 100%; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; font-size: 14px; }
+  .kv dt { color: var(--dim); } .kv dd { margin: 0; font-family: var(--mono); font-size: 13px; word-break: break-all; }
+  .badge { display: inline-block; padding: 2px 8px; font-size: 12px; font-family: var(--mono); border: 1px solid var(--dim); color: var(--dim); }
+  .badge.on { border-color: var(--ok); color: var(--ok); }
+  #log { font-family: var(--mono); font-size: 12px; color: var(--dim); white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Agency Safe <span id="connBadge" class="badge">disconnected</span></h1>
+  <p class="sub">TzSafe + Kukai proof of concept · Tezos mainnet</p>
+
+  <section>
+    <h2>1 · Wallet</h2>
+    <button id="connectBtn">Connect Kukai</button>
+    <button id="disconnectBtn" class="secondary" style="display:none">Disconnect</button>
+    <dl class="kv" id="walletInfo" style="margin-top:12px; display:none">
+      <dt>Address</dt><dd id="wAddr"></dd>
+      <dt>Balance</dt><dd id="wBal"></dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>2 · Prove control (sign payload)</h2>
+    <button id="signBtn" disabled>Sign login payload</button>
+    <dl class="kv" style="margin-top:12px">
+      <dt>Signature</dt><dd id="sigOut">—</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>3 · Create safe (no TzSafe website needed)</h2>
+    <p style="color:var(--dim);font-size:13px;margin:0 0 10px">
+      Originates the audited TzSafe v0.3.4 contract directly from Kukai:
+      1 signer (your tz2…), threshold 1-of-1, 7-day proposal window.
+    </p>
+    <button id="createSafeBtn" disabled>Create safe (originate contract)</button>
+    <dl class="kv" style="margin-top:12px">
+      <dt>New safe</dt><dd id="newSafeOut">—</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>4 · Safe (TzSafe contract)</h2>
+    <input id="safeAddr" placeholder="KT1… (auto-fills after creation, or paste one)">
+    <div class="row">
+      <button id="loadSafeBtn" class="secondary">Load safe</button>
+      <button id="depositBtn" disabled>Deposit 0.1 ꜩ</button>
+    </div>
+    <dl class="kv" id="safeInfo" style="margin-top:12px; display:none">
+      <dt>Balance</dt><dd id="sBal"></dd>
+      <dt>Threshold</dt><dd id="sThresh"></dd>
+      <dt>Signers</dt><dd id="sOwners"></dd>
+      <dt>Proposals</dt><dd id="sProps"></dd>
+      <dt>Manage</dt><dd><a id="sLink" target="_blank" rel="noopener">open in TzSafe</a></dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Log</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@airgap/beacon-sdk@4.8.1/dist/walletbeacon.min.js"></script>
+<script src="origination.js"></script>
+<script>
+const TZKT = "https://api.tzkt.io/v1";
+const $ = id => document.getElementById(id);
+const log = m => { $("log").textContent = `[${new Date().toLocaleTimeString()}] ${m}\n` + $("log").textContent; };
+
+const client = new beacon.DAppClient({
+  name: "Agency Safe POC",
+  network: { type: beacon.NetworkType.MAINNET },
+});
+
+let account = null;
+
+async function refreshUI() {
+  const connected = !!account;
+  $("connBadge").textContent = connected ? "connected" : "disconnected";
+  $("connBadge").classList.toggle("on", connected);
+  $("connectBtn").style.display = connected ? "none" : "";
+  $("disconnectBtn").style.display = connected ? "" : "none";
+  $("walletInfo").style.display = connected ? "" : "none";
+  $("signBtn").disabled = !connected;
+  $("createSafeBtn").disabled = !connected || !window.TZSAFE_ORIGINATION;
+  $("depositBtn").disabled = !connected || !$("safeAddr").value.startsWith("KT1");
+  if (connected) {
+    $("wAddr").textContent = account.address;
+    try {
+      const r = await fetch(`${TZKT}/accounts/${account.address}/balance`);
+      $("wBal").textContent = (await r.json() / 1e6).toFixed(4) + " ꜩ";
+    } catch { $("wBal").textContent = "?"; }
+  }
+}
+
+$("connectBtn").onclick = async () => {
+  try {
+    const perms = await client.requestPermissions();
+    account = perms;
+    log(`connected: ${perms.address}`);
+    await refreshUI();
+  } catch (e) { log("connect failed: " + e.message); }
+};
+
+$("disconnectBtn").onclick = async () => {
+  await client.clearActiveAccount();
+  account = null;
+  log("disconnected");
+  refreshUI();
+};
+
+// Beacon requires requestSignPayload (not a raw sign) for Kukai
+$("signBtn").onclick = async () => {
+  try {
+    const text = `Agency Safe POC login ${new Date().toISOString()}`;
+    // micheline string payload: 05 (packed) 01 (string) + 4-byte length + utf8 bytes
+    const bytes = new TextEncoder().encode(text);
+    const len = bytes.length.toString(16).padStart(8, "0");
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    const payload = "0501" + len + hex;
+    const res = await client.requestSignPayload({
+      signingType: beacon.SigningType.MICHELINE,
+      payload,
+      sourceAddress: account.address,
+    });
+    $("sigOut").textContent = res.signature;
+    log("payload signed");
+  } catch (e) { log("sign failed: " + e.message); }
+};
+
+$("createSafeBtn").onclick = async () => {
+  if (!window.TZSAFE_ORIGINATION) return log("origination.js not loaded");
+  try {
+    log("sending origination to Kukai… approve it there");
+    const res = await client.requestOperation({
+      operationDetails: [{
+        kind: beacon.TezosOperationType.ORIGINATION,
+        balance: "0",
+        script: {
+          code: window.TZSAFE_ORIGINATION.code,
+          storage: window.TZSAFE_ORIGINATION.storage,
+        },
+      }],
+    });
+    const opHash = res.transactionHash;
+    log("origination injected: " + opHash + " — waiting for confirmation…");
+    $("newSafeOut").textContent = "confirming… (" + opHash.slice(0, 12) + "…)";
+    // poll TzKT until the operation is indexed, then grab the originated KT1
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 6000));
+      const ops = await fetch(`${TZKT}/operations/${opHash}`)
+        .then(r => r.json()).then(a => a.filter(o => o.type === "origination"))
+        .catch(() => []);
+      if (ops.length && ops[0].status === "applied") {
+        const kt = ops[0].originatedContract.address;
+        $("newSafeOut").textContent = kt;
+        $("safeAddr").value = kt;
+        log("safe created: " + kt);
+        $("loadSafeBtn").click();
+        return;
+      }
+      if (ops.length && ops[0].status !== "applied") {
+        return log("origination " + ops[0].status + " — check the op on tzkt.io");
+      }
+    }
+    log("still unconfirmed — check https://tzkt.io/" + opHash);
+  } catch (e) { log("origination failed: " + e.message); }
+};
+
+$("safeAddr").oninput = refreshUI;
+
+$("loadSafeBtn").onclick = async () => {
+  const kt = $("safeAddr").value.trim();
+  if (!kt.startsWith("KT1")) return log("enter a KT1 address");
+  try {
+    const [acc, storage] = await Promise.all([
+      fetch(`${TZKT}/accounts/${kt}`).then(r => r.json()),
+      fetch(`${TZKT}/contracts/${kt}/storage`).then(r => r.json()),
+    ]);
+    $("safeInfo").style.display = "";
+    $("sBal").textContent = (acc.balance / 1e6).toFixed(4) + " ꜩ";
+    $("sThresh").textContent = storage.threshold ?? "?";
+    const owners = storage.owners ?? storage.signers ?? [];
+    $("sOwners").textContent = Array.isArray(owners) ? owners.join(", ") : JSON.stringify(owners);
+    $("sProps").textContent = storage.proposal_counter ?? "0";
+    $("sLink").href = `https://tzsafe.org/wallets/${kt}`;
+    log(`safe loaded: threshold ${storage.threshold}, ${(acc.balance/1e6).toFixed(2)} ꜩ`);
+    refreshUI();
+  } catch (e) { log("load failed: " + e.message); }
+};
+
+$("depositBtn").onclick = async () => {
+  const kt = $("safeAddr").value.trim();
+  try {
+    const res = await client.requestOperation({
+      operationDetails: [{
+        kind: beacon.TezosOperationType.TRANSACTION,
+        destination: kt,
+        amount: "100000", // 0.1 tez in mutez
+      }],
+    });
+    log("deposit sent: " + res.transactionHash);
+  } catch (e) { log("deposit failed: " + e.message); }
+};
+
+// restore prior session
+client.getActiveAccount().then(a => { if (a) { account = a; log("session restored: " + a.address); } refreshUI(); });
+</script>
+</body>
+</html>
